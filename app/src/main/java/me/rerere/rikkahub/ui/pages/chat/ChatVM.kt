@@ -243,6 +243,7 @@ class ChatVM(
      */
     fun handleMessageSend(content: List<UIMessagePart>,answer: Boolean = true) {
         if (content.isEmptyInputMessage()) return
+
         chatService.sendMessage(_conversationId, content, answer)
     }
 
@@ -284,12 +285,22 @@ class ChatVM(
         )
     }
 
+    fun regenerateAtMessage(message: UIMessage) {
         chatService.regenerateAtMessage(_conversationId, message.id)
     }
 
+    fun handleToolApproval(
+        toolCallId: String,
+        approved: Boolean,
+        reason: String = ""
+    ) {
         chatService.handleToolApproval(_conversationId, toolCallId, approved, reason)
     }
 
+    fun handleToolAnswer(
+        toolCallId: String,
+        answer: String,
+    ) {
         chatService.handleToolApproval(_conversationId, toolCallId, approved = true, answer = answer)
     }
 

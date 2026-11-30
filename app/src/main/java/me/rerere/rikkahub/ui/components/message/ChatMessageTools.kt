@@ -3,7 +3,6 @@ package me.rerere.rikkahub.ui.components.message
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,7 +18,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
@@ -343,7 +341,6 @@ private fun rememberToolDuration(tool: UIMessagePart.Tool, loading: Boolean): Du
 }
 
 /** ask_user 提问面板：独立卡片，不兼容思考链的折叠与缩进 */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ChatMessageAskUserPanel(
     tool: UIMessagePart.Tool,
