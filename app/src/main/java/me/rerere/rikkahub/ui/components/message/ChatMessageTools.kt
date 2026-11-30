@@ -1,0 +1,639 @@
+package me.rerere.rikkahub.ui.components.message
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.rememberBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import me.rerere.ai.ui.ToolApprovalState
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.BubbleChatQuestion
+import me.rerere.hugeicons.stroke.Cancel01
+import me.rerere.hugeicons.stroke.Notification01
+import me.rerere.hugeicons.stroke.Tick01
+import me.rerere.hugeicons.stroke.Tools
+import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.ai.tools.local.ASK_USER_TOOL_NAME
+import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.ui.components.message.tools.DefaultToolPreview
+import me.rerere.rikkahub.ui.components.message.tools.ToolUIContext
+import me.rerere.rikkahub.ui.components.message.tools.ToolUIRegistry
+import me.rerere.rikkahub.ui.components.richtext.ZoomableAsyncImage
+import me.rerere.rikkahub.ui.components.ui.ChainOfThoughtScope
+import me.rerere.rikkahub.ui.modifier.shimmer
+import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.ui.components.DotLoading
+import kotlin.time.Clock
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.DurationUnit
+
+@Composable
+fun ChainOfThoughtScope.ChatMessageServerToolStep(tool: UIMessagePart.ServerTool) {
+    val loading = !tool.isFinished
+    ChainOfThoughtStep(
+        icon = {
+            if (loading) {
+                DotLoading(size = 10.dp)
+            } else {
+                Icon(
+                    imageVector = HugeIcons.Tools,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = LocalContentColor.current.copy(alpha = 0.7f),
+                )
+            }
+        },
+        label = {
+            Text(
+                text = stringResource(R.string.chat_message_tool_call_generic, tool.toolName),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.secondary,
+                modifier = Modifier.shimmer(isLoading = loading),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+    )
+}
+
+/** 发给模型的运行时通知，例如后台命令结束；展开后显示发给模型的原文 */
+@Composable
+fun ChainOfThoughtScope.ChatMessageNoticeStep(notice: UIMessagePart.Notice) {
+    ChainOfThoughtStep(
+        icon = {
+            Icon(
+                imageVector = HugeIcons.Notification01,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = LocalContentColor.current.copy(alpha = 0.7f),
+            )
+        },
+        label = {
+            Text(
+                text = notice.title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.secondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        content = {
+            Text(
+                text = notice.text,
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+    )
+}
+
+@Composable
+fun ChainOfThoughtScope.ChatMessageToolStep(
+    tool: UIMessagePart.Tool,
+    loading: Boolean = false,
+    assistant: Assistant? = null,
+    onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
+    onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
+) {
+    // ask_user 是交互式问答流程, 走独立提问面板
+    if (tool.toolName == ASK_USER_TOOL_NAME) {
+        ChatMessageAskUserPanel(tool = tool, loading = loading, onToolAnswer = onToolAnswer)
+        return
+    }
+
+    val renderer = remember(tool.toolName) { ToolUIRegistry.resolve(tool.toolName) }
+    val outputJson = remember(tool) {
+        if (tool.isExecuted) {
+            runCatching {
+                JsonInstant.parseToJsonElement(
+                    tool.output.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }
+                )
+            }.getOrNull()
+        } else {
+            null
+        }
+    }
+    // 输出不是 JSON (例如超长被截断后只剩文本预览) 时, 定制渲染器读不到任何字段, 详情改用默认渲染展示原文
+    val outputUnparsable = tool.isExecuted && outputJson == null
+    val context = remember(tool, loading, assistant) {
+        ToolUIContext(
+            tool = tool,
+            arguments = tool.inputAsJson(),
+            content = if (tool.isExecuted) outputJson ?: JsonObject(emptyMap()) else null,
+            loading = loading,
+            assistant = assistant,
+        )
+    }
+
+    var showResult by remember { mutableStateOf(false) }
+    var showDenyDialog by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(true) }
+    val isPending = tool.isPending
+    val isDenied = tool.approvalState is ToolApprovalState.Denied
+    val images = tool.output.filterIsInstance<UIMessagePart.Image>()
+    val duration = rememberToolDuration(tool, loading)
+
+    // 摘要由注册的渲染器决定; 图片输出与拒绝原因为所有工具通用
+    val hasExtraContent = renderer.hasSummary(context) || isDenied || images.isNotEmpty()
+
+    ControlledChainOfThoughtStep(
+        expanded = expanded,
+        onExpandedChange = { expanded = it },
+        icon = {
+            if (loading) {
+                DotLoading(
+                    size = 10.dp
+                )
+            } else {
+                Icon(
+                    imageVector = renderer.icon(context),
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = LocalContentColor.current.copy(alpha = 0.7f)
+                )
+            }
+        },
+        label = {
+            Text(
+                text = renderer.title(context),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.secondary,
+                modifier = Modifier.shimmer(isLoading = loading),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        extra = if (isPending && onToolApproval != null) {
+            {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilledTonalIconButton(
+                        onClick = { showDenyDialog = true },
+                        modifier = Modifier.size(28.dp),
+                    ) {
+                        Icon(
+                            imageVector = HugeIcons.Cancel01,
+                            contentDescription = stringResource(R.string.chat_message_tool_deny),
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                    FilledTonalIconButton(
+                        onClick = { onToolApproval(tool.toolCallId, true, "") },
+                        modifier = Modifier.size(28.dp),
+                    ) {
+                        Icon(
+                            imageVector = HugeIcons.Tick01,
+                            contentDescription = stringResource(R.string.chat_message_tool_approve),
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            }
+        } else if (duration != null && duration >= 100.milliseconds) {
+            {
+                Text(
+                    text = duration.toString(DurationUnit.SECONDS, 1),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.shimmer(isLoading = loading),
+                )
+            }
+        } else {
+            null
+        },
+        onClick = { showResult = true },
+        content = if (hasExtraContent) {
+            {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    renderer.Summary(context)
+                    if (images.isNotEmpty()) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.wrapContentWidth(),
+                        ) {
+                            items(images) { image ->
+                                ZoomableAsyncImage(
+                                    model = image.url,
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .height(64.dp)
+                                        .wrapContentWidth(),
+                                )
+                            }
+                        }
+                    }
+                    if (isDenied) {
+                        val reason = (tool.approvalState as ToolApprovalState.Denied).reason
+                        Text(
+                            text = stringResource(R.string.chat_message_tool_denied) +
+                                if (reason.isNotBlank()) ": $reason" else "",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            }
+        } else {
+            null
+        },
+    )
+
+    if (showDenyDialog && onToolApproval != null) {
+        ToolDenyReasonDialog(
+            onDismiss = { showDenyDialog = false },
+            onConfirm = { reason ->
+                showDenyDialog = false
+                onToolApproval(tool.toolCallId, false, reason)
+            }
+        )
+    }
+
+    if (showResult) {
+        ModalBottomSheet(
+            sheetState = rememberBottomSheetState(
+                initialValue = SheetValue.Hidden,
+                enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
+            ),
+            onDismissRequest = { showResult = false },
+            content = {
+                if (outputUnparsable) {
+                    DefaultToolPreview(context = context)
+                } else {
+                    renderer.Preview(
+                        context = context,
+                        onDismissRequest = { showResult = false },
+                    )
+                }
+            },
+        )
+    }
+}
+
+/**
+ * 工具执行耗时；执行中随时间刷新，没有计时（拒绝、问答、旧消息）时为 null
+ */
+@Composable
+private fun rememberToolDuration(tool: UIMessagePart.Tool, loading: Boolean): Duration? {
+    val startedAt = tool.startedAt
+    val finishedAt = tool.finishedAt
+    val running = loading && startedAt != null && finishedAt == null
+    val now by produceState(Clock.System.now(), running) {
+        while (running) {
+            value = Clock.System.now()
+            delay(100)
+        }
+    }
+    return when {
+        startedAt == null -> null
+        finishedAt != null -> finishedAt - startedAt
+        running -> now - startedAt
+        else -> null
+    }
+}
+
+/** ask_user 提问面板：独立卡片，不兼容思考链的折叠与缩进 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ChatMessageAskUserPanel(
+    tool: UIMessagePart.Tool,
+    loading: Boolean = false,
+    onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
+) {
+    val isPending = tool.isPending
+    val isAnswered = tool.approvalState is ToolApprovalState.Answered
+    val arguments = tool.inputAsJson()
+
+    val questions = remember(arguments) {
+        runCatching {
+            arguments.jsonObject["questions"]?.jsonArray?.map { q ->
+                val obj = q.jsonObject
+                AskUserQuestion(
+                    id = obj["id"]?.jsonPrimitive?.contentOrNull ?: "",
+                    question = obj["question"]?.jsonPrimitive?.contentOrNull ?: "",
+                    options = obj["options"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList(),
+                    selectionType = obj["selection_type"]?.jsonPrimitive?.contentOrNull ?: "text"
+                )
+            } ?: emptyList()
+        }.getOrElse { emptyList() }
+    }
+
+    val answers = remember { mutableStateMapOf<String, String>() }
+    val multiAnswers = remember { mutableStateMapOf<String, Set<String>>() }
+
+    val answeredText = { id: String ->
+        val state = tool.approvalState
+        if (state is ToolApprovalState.Answered) {
+            val json = runCatching { JsonInstant.parseToJsonElement(state.answer) }.getOrNull()
+            json?.jsonObject?.get("answers")?.jsonObject?.get(id)?.jsonPrimitive?.contentOrNull
+                ?: state.answer
+        } else {
+            null
+        }
+    }
+
+    val canSubmit = questions.isNotEmpty() && questions.all { q ->
+        when (q.selectionType) {
+            "multi" -> !multiAnswers[q.id].isNullOrEmpty() || !answers[q.id].isNullOrBlank()
+            else -> !answers[q.id].isNullOrBlank()
+        }
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // 头部：图标 + 标题 + 状态
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = HugeIcons.BubbleChatQuestion,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = stringResource(R.string.chat_message_tool_ask_panel_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f),
+                )
+                if (loading) {
+                    DotLoading(size = 10.dp)
+                } else if (isAnswered) {
+                    Text(
+                        text = stringResource(R.string.chat_message_tool_ask_panel_answered),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            if (questions.isEmpty()) {
+                Text(
+                    text = tool.input.take(300),
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            questions.forEachIndexed { questionIndex, question ->
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = question.question,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+
+                    // 选项列表：整行可点，选中态用主色描边
+                    if (isPending && onToolAnswer != null && question.options.isNotEmpty()) {
+                        question.options.forEach { option ->
+                            val selectedOptions = multiAnswers[question.id] ?: emptySet()
+                            val selected = if (question.selectionType == "multi") {
+                                option in selectedOptions
+                            } else {
+                                answers[question.id] == option
+                            }
+                            Surface(
+                                onClick = {
+                                    if (question.selectionType == "multi") {
+                                        multiAnswers[question.id] = if (option in selectedOptions) {
+                                            selectedOptions - option
+                                        } else {
+                                            selectedOptions + option
+                                        }
+                                    } else {
+                                        answers[question.id] = option
+                                        multiAnswers[question.id] = setOf(option)
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHighest
+                                },
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                                    },
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = option,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (selected) {
+                                        Icon(
+                                            imageVector = HugeIcons.Tick01,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(14.dp),
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 自由输入；单选/多选也允许补充自定义内容
+                    if (isPending && onToolAnswer != null) {
+                        OutlinedTextField(
+                            value = answers[question.id] ?: "",
+                            onValueChange = { answers[question.id] = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = {
+                                Text(
+                                    text = if (question.options.isEmpty()) {
+                                        stringResource(R.string.chat_message_tool_ask_panel_hint)
+                                    } else {
+                                        stringResource(R.string.chat_message_tool_ask_panel_custom_hint)
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            },
+                            textStyle = MaterialTheme.typography.bodySmall,
+                            shape = RoundedCornerShape(12.dp),
+                            singleLine = false,
+                            minLines = 1,
+                            maxLines = 5,
+                        )
+                    } else if (isAnswered) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = answeredText(question.id).orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            )
+                        }
+                    }
+                }
+
+                if (questionIndex != questions.lastIndex) {
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                    )
+                }
+            }
+
+            // 提交
+            if (isPending && onToolAnswer != null) {
+                FilledTonalButton(
+                    onClick = {
+                        val answerPayload = buildJsonObject {
+                            put("answers", buildJsonObject {
+                                questions.forEach { q ->
+                                    when (q.selectionType) {
+                                        "multi" -> put(q.id, JsonPrimitive(
+                                            (multiAnswers[q.id].orEmpty().toList() +
+                                                listOfNotNull(answers[q.id]?.takeIf { it.isNotBlank() }))
+                                                .joinToString(", ")
+                                        ))
+                                        else -> put(q.id, JsonPrimitive(answers[q.id] ?: ""))
+                                    }
+                                }
+                            })
+                        }
+                        onToolAnswer(tool.toolCallId, answerPayload.toString())
+                    },
+                    enabled = canSubmit,
+                    modifier = Modifier.align(Alignment.End),
+                ) {
+                    Icon(
+                        imageVector = HugeIcons.Tick01,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.chat_message_tool_submit),
+                        modifier = Modifier.padding(start = 4.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private data class AskUserQuestion(
+    val id: String,
+    val question: String,
+    val options: List<String>,
+    val selectionType: String = "text", // "text" | "single" | "multi"
+)
+
+@Composable
+private fun ToolDenyReasonDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var reason by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(stringResource(R.string.chat_message_tool_deny_dialog_title))
+        },
+        text = {
+            OutlinedTextField(
+                value = reason,
+                onValueChange = { reason = it },
+                label = { Text(stringResource(R.string.chat_message_tool_deny_dialog_hint)) },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = false,
+                minLines = 2,
+                maxLines = 4
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(reason) }) {
+                Text(stringResource(R.string.chat_message_tool_deny))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(android.R.string.cancel))
+            }
+        }
+    )
+}

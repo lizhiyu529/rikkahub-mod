@@ -1,0 +1,120 @@
+name: Mod Build
+
+# 手动触发：Actions 页面点 Run workflow 即出包，不需要打 tag
+on:
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: '版本名后缀（会追加到 versionName 后面，例如 mod.2）'
+        required: false
+        default: ''
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # 与上游一致：AGP 9.4 要求 JDK 17+，官方流水线用 JetBrains Runtime 21
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'jetbrains'
+          java-version: '21'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # web 模块的 preBuild 会执行 `pnpm run build`，必须准备 Node + pnpm
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web-ui/pnpm-lock.yaml
+
+      - name: Install web-ui dependencies
+        working-directory: web-ui
+        run: pnpm install --frozen-lockfile
+
+      - name: Gradle cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      # 签名：仓库里不放密钥。
+      # 配了 KEY_BASE64 就用你的正式 keystore；没配则现场生成一个，并把生成的
+      # keystore 作为 artifact 传出来，下次配进 secret 就能持续用同一签名覆盖安装。
+      - name: Prepare signing key
+        id: signing
+        run: |
+          set -e
+          mkdir -p signing
+          if [ -n "${{ secrets.KEY_BASE64 }}" ]; then
+            echo "${{ secrets.KEY_BASE64 }}" | base64 -d > signing/app.jks
+            echo "alias=${{ secrets.KEY_ALIAS }}" >> "$GITHUB_OUTPUT"
+            echo "store_password=${{ secrets.KEY_STORE_PASSWORD }}" >> "$GITHUB_OUTPUT"
+            echo "key_password=${{ secrets.KEY_PASSWORD }}" >> "$GITHUB_OUTPUT"
+            echo "generated=false" >> "$GITHUB_OUTPUT"
+          else
+            keytool -genkeypair \
+              -keystore signing/app.jks \
+              -storetype PKCS12 \
+              -alias rikkahubmod \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass rikkahub2026 -keypass rikkahub2026 \
+              -dname "CN=RikkaHub Mod, OU=Mod, O=Mod, L=NA, ST=NA, C=CN"
+            echo "alias=rikkahubmod" >> "$GITHUB_OUTPUT"
+            echo "store_password=rikkahub2026" >> "$GITHUB_OUTPUT"
+            echo "key_password=rikkahub2026" >> "$GITHUB_OUTPUT"
+            echo "generated=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Write local.properties
+        run: |
+          cat > local.properties <<EOF
+          storeFile=../signing/app.jks
+          storePassword=${{ steps.signing.outputs.store_password }}
+          keyAlias=${{ steps.signing.outputs.alias }}
+          keyPassword=${{ steps.signing.outputs.key_password }}
+          EOF
+          echo "sdk.dir=$ANDROID_SDK_ROOT" >> local.properties
+
+      - name: Build release APK
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleGithubRelease
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p dist
+          find app/build/outputs/apk/github/release -name '*.apk' -exec cp {} dist/ \;
+          ls -lh dist
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: rikkahub-mod-apk
+          path: dist/*.apk
+          retention-days: 30
+
+      # 只有现场生成的密钥才上传，方便你把它固化成 secret
+      - name: Upload generated keystore
+        if: steps.signing.outputs.generated == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: generated-keystore
+          path: signing/app.jks
+          retention-days: 30
