@@ -61,7 +61,6 @@ class ChatVM(
     private val settingsStore: SettingsStore,
     private val chatService: ChatService,
     val updateChecker: UpdateChecker,
-    private val updateChecker: UpdateChecker,
     private val filesManager: FilesManager,
     private val favoriteRepository: FavoriteRepository,
     private val backgroundShellManager: BackgroundShellManager,
@@ -249,7 +248,6 @@ class ChatVM(
 
     fun handleMessageEdit(parts: List<UIMessagePart>, messageId: Uuid) {
         if (parts.isEmptyInputMessage()) return
-        analytics.logEvent("ai_edit_message", null)
 
         viewModelScope.launch {
             chatService.editMessage(_conversationId, messageId, parts)
@@ -286,25 +284,12 @@ class ChatVM(
         )
     }
 
-    fun regenerateAtMessage(message: UIMessage) {
-    fun regenerateAtMessage(message: UIMessage) {
         chatService.regenerateAtMessage(_conversationId, message.id)
     }
 
-    fun handleToolApproval(
-        toolCallId: String,
-        approved: Boolean,
-        reason: String = ""
-    ) {
-    ) {
         chatService.handleToolApproval(_conversationId, toolCallId, approved, reason)
     }
 
-    fun handleToolAnswer(
-        toolCallId: String,
-        answer: String,
-    ) {
-    ) {
         chatService.handleToolApproval(_conversationId, toolCallId, approved = true, answer = answer)
     }
 
