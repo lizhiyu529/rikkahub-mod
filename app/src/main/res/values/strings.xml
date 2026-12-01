@@ -1938,4 +1938,9 @@
   <string name="quick_start_page_deepseek_configure">Set up DeepSeek</string>
   <string name="setting_page_quick_start">Quick Start</string>
   <string name="setting_page_quick_start_desc">Set up providers and models step by step, or migrate from DeepSeek</string>
+  <string name="chat_message_tool_cancel">Cancel</string>
+  <string name="chat_message_approval_title">Confirm tool call</string>
+  <string name="chat_message_approval_review">Review</string>
+  <string name="chat_message_approval_inline_hint">Waiting for your confirmation</string>
+  <string name="chat_message_ask_panel_open">Open</string>
 </resources>

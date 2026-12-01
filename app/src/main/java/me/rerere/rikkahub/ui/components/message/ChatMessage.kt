@@ -315,6 +315,17 @@ private fun MessagePartsBlock(
     val settings = LocalSettings.current
     val partsState by rememberUpdatedState(parts)
 
+    // 有待回答的 ask_user 时自动弹一次；用户关掉后同一条不再自动重开
+    var askUserDialogOpen by remember { mutableStateOf<String?>(null) }
+    val pendingAskToolId = parts.firstOrNull {
+        it is UIMessagePart.Tool && it.toolName == "ask_user" && it.isPending
+    }?.let { (it as UIMessagePart.Tool).toolCallId }
+    LaunchedEffect(pendingAskToolId) {
+        if (pendingAskToolId != null && askUserDialogOpen == null) {
+            askUserDialogOpen = pendingAskToolId
+        }
+    }
+
     val handleClickCitation: (String) -> Unit = remember {
         handler@{ citationId ->
             partsState.forEach { part ->
@@ -347,6 +358,21 @@ private fun MessagePartsBlock(
 
     // Render parts in original order (group thinking/tool as chain-of-thought)
     val groupedParts = remember(parts) { parts.groupMessageParts() }
+    // 提问弹窗承载：浮在所有内容之上，不随消息滚动
+    val askTool = parts.firstOrNull {
+        it is UIMessagePart.Tool && it.toolName == "ask_user" && it.toolCallId == askUserDialogOpen
+    } as? UIMessagePart.Tool
+    if (askTool != null) {
+        AskUserDialog(
+            tool = askTool,
+            onAnswer = { callId, answer ->
+                onToolAnswer?.invoke(callId, answer)
+                askUserDialogOpen = null
+            },
+            onDismiss = { askUserDialogOpen = null },
+        )
+    }
+
     groupedParts.fastForEach { block ->
         when (block) {
             is MessagePartBlock.ThinkingBlock -> {
@@ -410,10 +436,13 @@ private fun MessagePartsBlock(
             }
 
             is MessagePartBlock.AskUserBlock -> key(block.index) {
-                ChatMessageAskUserPanel(
+                ChatMessageAskUserInline(
                     tool = block.tool,
-                    loading = loading && !block.tool.isExecuted,
-                    onToolAnswer = onToolAnswer,
+                    onOpen = {
+                        block.tool.toolCallId.takeIf { it.isNotBlank() }?.let { id ->
+                            askUserDialogOpen = id
+                        }
+                    },
                 )
             }
 
