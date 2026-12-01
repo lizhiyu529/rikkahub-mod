@@ -51,7 +51,10 @@ import me.rerere.rikkahub.R
 @Composable
 fun ChatMessageAskUserInline(
     tool: UIMessagePart.Tool,
-    onOpen: () -> Unit,
+fun ChatMessageAskUserInline(
+    tool: UIMessagePart.Tool,
+    onOpen: () -> Unit = {},
+) {
 ) {
     val isAnswered = tool.approvalState is ToolApprovalState.Answered
 

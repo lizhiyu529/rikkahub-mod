@@ -99,7 +99,7 @@ import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.ui.components.message.MessagePartBlock
 import me.rerere.rikkahub.ui.components.message.ThinkingStep
-import me.rerere.rikkahub.ui.components.message.ChatMessageAskUserPanel
+import me.rerere.rikkahub.ui.components.message.ChatMessageAskUserInline
 import me.rerere.rikkahub.ui.components.message.ChatMessageServerToolStep
 import me.rerere.rikkahub.ui.components.message.groupMessageParts
 import me.rerere.rikkahub.ui.components.message.tools.memoryToolTitle
@@ -690,7 +690,8 @@ private fun ExportedChatMessage(
                     }
 
                     is MessagePartBlock.AskUserBlock -> {
-                        ChatMessageAskUserPanel(tool = block.tool)
+                        // 截图导出不承载交互，只展示已答内容
+                        ChatMessageAskUserInline(tool = block.tool)
                     }
 
                     is MessagePartBlock.ContentBlock -> {
